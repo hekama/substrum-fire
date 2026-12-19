@@ -1,0 +1,138 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.token.email.lower()));
+    }
+
+    function isActiveUser() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && exists(/databases/$(database)/documents/users/$(request.auth.token.email.lower()))
+        && userDoc().data.active == true;
+    }
+
+    function hasRole(roles) {
+      return isActiveUser() && userDoc().data.role in roles;
+    }
+
+    // Alla får läsa sin egen roll, planner får läsa alla (vid behov), bara admin får ändra roller
+    match /users/{email} {
+      allow read: if request.auth != null && request.auth.token.email.lower() == email;
+      allow read: if hasRole(['admin', 'planner']);
+      allow write: if hasRole(['admin']);
+    }
+
+    // Linjestatus & skift: alla godkända roller får läsa i realtid, bara Cloud Functions får skriva
+    match /lines/{lineId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // Live Node-RED telemetri & Brix-serier (skrivs via ingestTelemetry Cloud Function)
+    match /linjestatus/{lineId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    match /telemetri_serier/{batchId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    match /shifts/{shiftId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+
+      match /stops/{stopId} {
+        allow read: if isActiveUser();
+        allow write: if false;
+      }
+    }
+
+    // Batcher & KVA-03-01 kontrollrapporter: realtidsläsning för aktiva användare, skrivning via Cloud Functions
+    match /batches/{batchId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+
+      match /controls/{controlId} {
+        allow read: if isActiveUser();
+        allow write: if false;
+      }
+    }
+
+    // Personalplanering: Skiftlag & veckoschema
+    // Alla aktiva anställda får läsa (för "Mitt Schema" & Operatörsvyn), admin/planner får redigera
+    match /teams/{teamId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin', 'planner']);
+    }
+
+    match /staff_schedule/{weekId} {
+      allow read: if isActiveUser();
+      allow write: if hasRole(['admin', 'planner']);
+    }
+
+    // Produktionsplanering: privat reaktivt utkast för planerare/admin + live publicerade ordrar
+    match /planering/{weekYear} {
+      allow read, write: if hasRole(['admin', 'planner']);
+    }
+
+    match /global/backlog {
+      allow read, write: if hasRole(['admin', 'planner']);
+    }
+
+    // Operatörssignal som stämplas enbart vid "Publicera"
+    match /planering_live/{weekYear} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // Live publicerade produktionsordrar: läsning för aktiva användare, skrivning via Cloud Functions
+    match /orders/{orderId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // Artikelinformation & ändringslogg: läsning för aktiva användare, skrivning via validerade Cloud Functions
+    match /articles/{articleId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    match /article_change_log/{logId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // Personal & maskinregister: läsning för aktiva användare, skrivning via Cloud Functions
+    match /staff/{staffId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    match /machines/{machineId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // NotebookLM-exportmetadata: läsning för admin/planner/viewer, skrivning via Cloud Functions
+    match /notebooklm_exports/{exportId} {
+      allow read: if hasRole(['admin', 'planner', 'viewer']);
+      allow write: if false;
+    }
+
+    // OCR-skanningslogg (t.ex. pallflaggor/lockbatch): läsning för aktiva användare, skrivning via Cloud Functions
+    match /document_scans/{scanId} {
+      allow read: if isActiveUser();
+      allow write: if false;
+    }
+
+    // Stäng allt annat som standard
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

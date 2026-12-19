@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+frontend/dist/
+functions/lib/
+
+# Firebase local cache & debug logs
+.firebase/
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
