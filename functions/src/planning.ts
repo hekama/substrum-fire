@@ -221,9 +221,17 @@ export const publishPlanning = onCall(async (request) => {
         const existing = existingDocs.get(docId);
 
         const targetWeek =
-          lineId === "BACKLOG" && o.week != null ? Number(o.week) : week;
+          lineId === "BACKLOG"
+            ? o.week != null && o.week !== ("" as any)
+              ? Number(o.week)
+              : null
+            : week;
         const targetYear =
-          lineId === "BACKLOG" && o.year != null ? Number(o.year) : year;
+          lineId === "BACKLOG"
+            ? o.year != null && o.year !== ("" as any)
+              ? Number(o.year)
+              : null
+            : year;
 
         const existingStatus = existing
           ? String(existing.status ?? existing.Status ?? "Planerad")

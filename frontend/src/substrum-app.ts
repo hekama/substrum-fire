@@ -16,8 +16,10 @@ import "./views/staff-planner";
 import "./views/production-planner";
 import "./views/kva-report";
 import "./views/tappnings-rapport";
+import "./views/kartongvikare-report";
 import "./views/reports-archive";
 import "./views/mobile-operator";
+import "./views/pack-operator";
 import "./views/article-manager";
 import "./views/operator/bom-info-modal";
 import type { BomModalInput } from "./views/operator/bom-info-modal";
@@ -28,7 +30,17 @@ import {
   ThemePreference,
 } from "./utils/theme";
 
-type AppTab = "batchlog" | "operator" | "wishlist" | "prod_plan" | "staff_plan" | "articles" | "schedule" | "reports";
+type AppTab =
+  | "batchlog"
+  | "operator"
+  | "packlog"
+  | "pack_form"
+  | "wishlist"
+  | "prod_plan"
+  | "staff_plan"
+  | "articles"
+  | "schedule"
+  | "reports";
 
 interface PlannedOrder {
   id: string;
@@ -513,6 +525,9 @@ export class SubstrumApp extends LitElement {
           if (this.userRole === "viewer" || this.userRole === "wh") {
             this.activeTab = "schedule";
             this.subscribeToLine(this.selectedLine);
+          } else if (this.userRole === "op2") {
+            this.activeTab = "packlog";
+            await this.autoSelectLineFromSchedule();
           } else {
             await this.autoSelectLineFromSchedule();
           }
@@ -562,6 +577,10 @@ export class SubstrumApp extends LitElement {
         return "Batchlog";
       case "operator":
         return "Formulärvy";
+      case "packlog":
+        return "Packlogg (P02)";
+      case "pack_form":
+        return "Kartongvikare (P02)";
       case "wishlist":
         return "Önskad produktion";
       case "prod_plan":
@@ -790,8 +809,12 @@ export class SubstrumApp extends LitElement {
     return this.userRole === "admin" || this.userRole === "planner";
   }
 
-  private get canOperate(): boolean {
-    return ["admin", "planner", "op1", "op2"].includes(this.userRole ?? "");
+  private get canOperateP01(): boolean {
+    return ["admin", "planner", "op1"].includes(this.userRole ?? "");
+  }
+
+  private get canOperateP02(): boolean {
+    return ["admin", "planner", "op2"].includes(this.userRole ?? "");
   }
 
   private get canViewReports(): boolean {
@@ -1385,7 +1408,7 @@ export class SubstrumApp extends LitElement {
 
         <nav class="drawer-body">
           <div class="drawer-section">Produktion</div>
-          ${this.canOperate
+          ${this.canOperateP01
             ? html`
                 <button
                   class="drawer-item ${this.activeTab === "batchlog" ? "active" : ""}"
@@ -1398,6 +1421,22 @@ export class SubstrumApp extends LitElement {
                   @click=${() => this.selectTab("operator")}
                 >
                   ${faIcon("clipboardCheck")} Formulärvy
+                </button>
+              `
+            : ""}
+          ${this.canOperateP02
+            ? html`
+                <button
+                  class="drawer-item ${this.activeTab === "packlog" ? "active" : ""}"
+                  @click=${() => this.selectTab("packlog")}
+                >
+                  ${faIcon("boxOpen")} Packlogg (P02)
+                </button>
+                <button
+                  class="drawer-item ${this.activeTab === "pack_form" ? "active" : ""}"
+                  @click=${() => this.selectTab("pack_form")}
+                >
+                  ${faIcon("fileLines")} Kartongvikare (P02)
                 </button>
               `
             : ""}
@@ -1481,6 +1520,8 @@ export class SubstrumApp extends LitElement {
 
       <main
         class=${this.activeTab === "batchlog" ||
+        this.activeTab === "packlog" ||
+        this.activeTab === "pack_form" ||
         this.activeTab === "wishlist" ||
         this.activeTab === "prod_plan" ||
         this.activeTab === "reports" ||
@@ -1501,6 +1542,60 @@ export class SubstrumApp extends LitElement {
                 .defaultSign=${this.getDefaultInitials()}
                 @line-change=${(e: CustomEvent) => this.subscribeToLine(e.detail.line)}
               ></mobile-operator>
+            `
+          : ""}
+        ${this.activeTab === "packlog"
+          ? html`
+              <pack-operator
+                .selectedLine=${this.selectedLine}
+                .defaultSign=${this.getDefaultInitials()}
+                @open-pack-form=${() => this.selectTab("pack_form")}
+              ></pack-operator>
+            `
+          : ""}
+        ${this.activeTab === "pack_form"
+          ? html`
+              <div class="active-batch-bar no-print">
+                <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+                  <strong>${faIcon("boxOpen")} Kartongvikare – ${this.selectedLine}</strong>
+                  <div class="subtabs">
+                    ${(["B01", "B02", "P01"] as const).map(
+                      (ln) => html`
+                        <button
+                          type="button"
+                          class=${this.selectedLine === ln ? "active" : ""}
+                          @click=${() => this.subscribeToLine(ln)}
+                        >
+                          ${ln}
+                        </button>
+                      `
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  class="secondary"
+                  @click=${() => this.selectTab("packlog")}
+                >
+                  ${faIcon("arrowLeft")} Tillbaka till Packlogg (P02)
+                </button>
+              </div>
+              ${this.lineState?.activeShiftId
+                ? html`
+                    <kartongvikare-report
+                      .shiftId=${this.lineState.activeShiftId}
+                      .defaultSign=${this.getDefaultInitials()}
+                    ></kartongvikare-report>
+                  `
+                : html`
+                    <div class="card" style="max-width:297mm;margin:0 auto;text-align:center;">
+                      <h3 style="margin-top:0;">Inget aktivt skift på ${this.selectedLine}</h3>
+                      <p style="color:#64748b;">
+                        Formulärvyn öppnas automatiskt när P01 har startat ett skift på linjen.
+                        Historiska skift hittas under <strong>Rapporter</strong>.
+                      </p>
+                    </div>
+                  `}
             `
           : ""}
         ${this.activeTab === "operator" ? this.renderOperatorWizard() : ""}

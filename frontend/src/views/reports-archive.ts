@@ -4,6 +4,7 @@ import { collection, getDocs } from "firebase/firestore";
 import { db, callFn } from "../firebase";
 import "./kva-report";
 import "./tappnings-rapport";
+import "./kartongvikare-report";
 import { faIcon } from "../utils/icons";
 
 interface ShiftSummary {
@@ -34,13 +35,14 @@ export class ReportsArchive extends LitElement {
   @property({ type: Boolean }) canEdit = false;
   @property({ type: String }) defaultSign = "";
 
-  @state() private reportType: "shifts" | "batches" | "notebooklm" = "shifts";
+  @state() private reportType: "shifts" | "packaging" | "batches" | "notebooklm" = "shifts";
   @state() private lineFilter: "ALL" | "B01" | "B02" | "P01" = "ALL";
   @state() private search = "";
   @state() private loading = true;
   @state() private shifts: ShiftSummary[] = [];
   @state() private batches: BatchSummary[] = [];
   @state() private selectedShiftId: string | null = null;
+  @state() private selectedPackagingShiftId: string | null = null;
   @state() private selectedBatchId: string | null = null;
   @state() private nbExports: Array<Record<string, any>> = [];
   @state() private nbDriveConfigured = false;
@@ -378,6 +380,22 @@ export class ReportsArchive extends LitElement {
       `;
     }
 
+    if (this.selectedPackagingShiftId) {
+      return html`
+        <div class="detail-bar">
+          <strong>${faIcon("boxOpen")} Kartongvikare (Skift – P02)</strong>
+          <button class="secondary" @click=${() => (this.selectedPackagingShiftId = null)}>
+            ${faIcon("arrowLeft")} Tillbaka till rapportlistan
+          </button>
+        </div>
+        <kartongvikare-report
+          .shiftId=${this.selectedPackagingShiftId}
+          ?readonly=${!this.canEdit}
+          .defaultSign=${this.defaultSign}
+        ></kartongvikare-report>
+      `;
+    }
+
     if (this.selectedBatchId) {
       return html`
         <div class="detail-bar">
@@ -404,6 +422,12 @@ export class ReportsArchive extends LitElement {
               @click=${() => (this.reportType = "shifts")}
             >
               ${faIcon("fileLines")} Tappningsrapporter (${this.shifts.length})
+            </button>
+            <button
+              class=${this.reportType === "packaging" ? "active" : ""}
+              @click=${() => (this.reportType = "packaging")}
+            >
+              ${faIcon("boxOpen")} Kartongvikare (${this.shifts.length})
             </button>
             <button
               class=${this.reportType === "batches" ? "active" : ""}
@@ -531,9 +555,13 @@ export class ReportsArchive extends LitElement {
                     </table>
                   `}
             `
-          : this.reportType === "shifts"
+          : this.reportType === "shifts" || this.reportType === "packaging"
           ? this.filteredShifts.length === 0
-            ? html`<p style="color:#64748b;">Inga Tappningsrapporter hittades.</p>`
+            ? html`<p style="color:#64748b;">
+                ${this.reportType === "packaging"
+                  ? "Inga Kartongvikare-rapporter hittades."
+                  : "Inga Tappningsrapporter hittades."}
+              </p>`
             : html`
                 <table>
                   <thead>
@@ -550,7 +578,15 @@ export class ReportsArchive extends LitElement {
                   <tbody>
                     ${this.filteredShifts.map(
                       (s) => html`
-                        <tr @click=${() => (this.selectedShiftId = s.id)}>
+                        <tr
+                          @click=${() => {
+                            if (this.reportType === "packaging") {
+                              this.selectedPackagingShiftId = s.id;
+                            } else {
+                              this.selectedShiftId = s.id;
+                            }
+                          }}
+                        >
                           <td><strong>${s.date || "–"}</strong></td>
                           <td><span class="line-tag">${s.line}</span></td>
                           <td>${s.shift}</td>

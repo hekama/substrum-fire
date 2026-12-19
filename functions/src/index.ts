@@ -46,6 +46,13 @@ export {
 export { ingestTelemetry } from "./telemetry";
 export { validateMarking } from "./validateMarking";
 export { extractDocumentField } from "./extractDocumentField";
+export {
+  scanMaterialFlag,
+  getScanImage,
+  logPackagingControl,
+  deletePackagingControl,
+  updateShiftPackagingMeta,
+} from "./packaging";
 export { migrateMysqlToFirestore } from "./migrate";
 export {
   exportArticlesCsv,

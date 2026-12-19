@@ -133,6 +133,7 @@ export class ProductionPlanner extends LitElement {
   @state() private statusBanner: { type: "ok" | "error"; text: string } | null = null;
   @state() private lastPublishedText = "";
   @state() private hasUnpublishedChanges = false;
+  @state() private unpublishedDetails: string[] = [];
 
   @state() private dragging: DragPayload | null = null;
   @state() private dropTargetLine: BoardLineId | null = null;
@@ -799,10 +800,94 @@ export class ProductionPlanner extends LitElement {
     }
   }
 
-  private lineFingerprint(arr: BoardOrder[]): string {
-    return arr
-      .map((o) => `${o.id}|${Number(o.amount ?? 0)}|${(o.comment ?? "").trim()}|${o.week ?? ""}|${o.year ?? ""}`)
-      .join(";");
+  private formatOrderShort(o: BoardOrder): string {
+    const label = `${o.banco ?? ""} ${o.name ?? ""}`.trim();
+    return label || String(o.id ?? "okänd");
+  }
+
+  /** Jämför utkast mot live `orders` och returnerar exakta skillnader (ignorerar skyddade icke-"Planerad"-ordrar som bara finns live) */
+  private computeUnpublishedDiffs(): string[] {
+    const diffs: string[] = [];
+    const linesToCompare: Array<{
+      id: BoardLineId;
+      draft: BoardOrder[];
+      live: BoardOrder[];
+      compareWeek: boolean;
+    }> = [
+      { id: "B01", draft: this.draftLines.B01, live: this.liveWeekOrders.B01, compareWeek: false },
+      { id: "B02", draft: this.draftLines.B02, live: this.liveWeekOrders.B02, compareWeek: false },
+      { id: "P01", draft: this.draftLines.P01, live: this.liveWeekOrders.P01, compareWeek: false },
+      { id: "BACKLOG", draft: this.draftBacklog, live: this.liveBacklogOrders, compareWeek: true },
+    ];
+
+    const normWeek = (v: number | null | undefined) => (v == null || v === ("" as any) ? null : Number(v));
+
+    for (const col of linesToCompare) {
+      const colLabel = col.id === "BACKLOG" ? "Önskad prod." : col.id;
+      const draftById = new Map<string, BoardOrder>();
+      const draftOrder: string[] = [];
+      for (const o of col.draft) {
+        const oid = String(o.id ?? "").trim();
+        if (!oid) {
+          diffs.push(`Saknar ID i ${colLabel}: ${this.formatOrderShort(o)}`);
+          continue;
+        }
+        draftById.set(oid, o);
+        draftOrder.push(oid);
+      }
+
+      // Live-ordrar som inte finns i utkastet men har status != "Planerad" (t.ex. historiska Utförda/Pågående)
+      // skyddas av publishPlanning och ska därför inte trigga "Opublicerade ändringar".
+      const managedLive = col.live.filter((o) => {
+        const oid = String(o.id ?? "").trim();
+        return draftById.has(oid) || this.getStatus(o) === "Planerad";
+      });
+      const liveById = new Map<string, BoardOrder>();
+      const liveOrder: string[] = [];
+      for (const o of managedLive) {
+        const oid = String(o.id ?? "").trim();
+        liveById.set(oid, o);
+        liveOrder.push(oid);
+      }
+
+      for (const [oid, d] of draftById) {
+        const l = liveById.get(oid);
+        if (!l) {
+          diffs.push(`Ny i ${colLabel}: ${this.formatOrderShort(d)}`);
+          continue;
+        }
+        const changedFields: string[] = [];
+        if (Number(d.amount ?? 0) !== Number(l.amount ?? 0)) changedFields.push("mängd");
+        if (String(d.comment ?? "").trim() !== String(l.comment ?? "").trim()) {
+          changedFields.push("kommentar");
+        }
+        if (col.compareWeek) {
+          if (normWeek(d.week) !== normWeek(l.week) || normWeek(d.year) !== normWeek(l.year)) {
+            changedFields.push("vecka");
+          }
+        }
+        if (changedFields.length > 0) {
+          diffs.push(`Ändrad i ${colLabel}: ${this.formatOrderShort(d)} (${changedFields.join(", ")})`);
+        }
+      }
+
+      for (const [oid, l] of liveById) {
+        if (!draftById.has(oid)) {
+          diffs.push(`Borttagen i ${colLabel}: ${this.formatOrderShort(l)}`);
+        }
+      }
+
+      const sharedDraftOrder = draftOrder.filter((id) => liveById.has(id));
+      const sharedLiveOrder = liveOrder.filter((id) => draftById.has(id));
+      if (
+        sharedDraftOrder.length === sharedLiveOrder.length &&
+        sharedDraftOrder.some((id, idx) => id !== sharedLiveOrder[idx])
+      ) {
+        diffs.push(`Ändrad ordning i ${colLabel}`);
+      }
+    }
+
+    return diffs;
   }
 
   /** Lägger live status/resultat från `orders` ovanpå utkastet utan att skriva över opublicerad mängd/kommentar/ordning */
@@ -825,21 +910,9 @@ export class ProductionPlanner extends LitElement {
       BACKLOG: overlay(this.draftBacklog),
     };
 
-    const draftFp = [
-      this.lineFingerprint(this.draftLines.B01),
-      this.lineFingerprint(this.draftLines.B02),
-      this.lineFingerprint(this.draftLines.P01),
-      this.lineFingerprint(this.draftBacklog),
-    ].join("||");
-
-    const liveFp = [
-      this.lineFingerprint(this.liveWeekOrders.B01),
-      this.lineFingerprint(this.liveWeekOrders.B02),
-      this.lineFingerprint(this.liveWeekOrders.P01),
-      this.lineFingerprint(this.liveBacklogOrders),
-    ].join("||");
-
-    this.hasUnpublishedChanges = draftFp !== liveFp;
+    const diffs = this.computeUnpublishedDiffs();
+    this.unpublishedDetails = diffs;
+    this.hasUnpublishedChanges = diffs.length > 0;
   }
 
   private async fetchRemoteData(year: number, week: number) {
@@ -927,6 +1000,9 @@ export class ProductionPlanner extends LitElement {
           };
           this.rebuildLiveOrdersMap();
           this.recomputeViewLines();
+        },
+        (err) => {
+          console.error("Realtidsfel på orders (vecka):", err);
         }
       );
 
@@ -949,54 +1025,70 @@ export class ProductionPlanner extends LitElement {
           this.liveBacklogOrders = arr.map((x) => x.o);
           this.rebuildLiveOrdersMap();
           this.recomputeViewLines();
+        },
+        (err) => {
+          console.error("Realtidsfel på orders (BACKLOG):", err);
         }
       );
 
       // 3. Realtidslyssning på delat utkast för BACKLOG (syns direkt för alla behöriga planerare)
-      this.unsubBacklog = onSnapshot(doc(db, "global", "backlog"), (snap) => {
-        if (version !== this.loadVersion) return;
-        if (snap.exists()) {
-          this.draftBacklog = ((snap.data().items as BoardOrder[]) ?? []).map((o) => ({ ...o }));
-        } else {
-          this.draftBacklog = initialLive.BACKLOG.map((o) => ({ ...o }));
-          void setDoc(doc(db, "global", "backlog"), { items: this.draftBacklog });
+      this.unsubBacklog = onSnapshot(
+        doc(db, "global", "backlog"),
+        (snap) => {
+          if (version !== this.loadVersion) return;
+          if (snap.exists()) {
+            this.draftBacklog = ((snap.data().items as BoardOrder[]) ?? []).map((o) => ({ ...o }));
+          } else {
+            this.draftBacklog = initialLive.BACKLOG.map((o) => ({ ...o }));
+            void setDoc(doc(db, "global", "backlog"), { items: this.draftBacklog });
+          }
+          this.recomputeViewLines();
+        },
+        (err) => {
+          console.error("Realtidsfel på global/backlog:", err);
         }
-        this.recomputeViewLines();
-      });
+      );
 
       // 4. Realtidslyssning på delat utkast för veckan (syns direkt för alla behöriga planerare)
-      this.unsubLines = onSnapshot(doc(db, "planering", this.selectedWeekYear), (snap) => {
-        if (version !== this.loadVersion) return;
-        if (snap.exists()) {
-          const data = snap.data();
-          if (data.lastPublishedAt?.toDate) {
-            const dt = data.lastPublishedAt.toDate() as Date;
-            this.lastPublishedText = `Senast publicerad ${dt.toLocaleString("sv-SE", {
-              dateStyle: "short",
-              timeStyle: "short",
-            })}${data.lastPublishedBy ? ` av ${data.lastPublishedBy}` : ""}`;
+      this.unsubLines = onSnapshot(
+        doc(db, "planering", this.selectedWeekYear),
+        (snap) => {
+          if (version !== this.loadVersion) return;
+          if (snap.exists()) {
+            const data = snap.data();
+            if (data.lastPublishedAt?.toDate) {
+              const dt = data.lastPublishedAt.toDate() as Date;
+              this.lastPublishedText = `Senast publicerad ${dt.toLocaleString("sv-SE", {
+                dateStyle: "short",
+                timeStyle: "short",
+              })}${data.lastPublishedBy ? ` av ${data.lastPublishedBy}` : ""}`;
+            } else {
+              this.lastPublishedText = "";
+            }
+            const fsLines = data.lines ?? {};
+            this.draftLines = {
+              B01: ((fsLines.B01 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
+              B02: ((fsLines.B02 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
+              P01: ((fsLines.P01 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
+            };
           } else {
             this.lastPublishedText = "";
+            this.draftLines = {
+              B01: initialLive.B01.map((o) => ({ ...o })),
+              B02: initialLive.B02.map((o) => ({ ...o })),
+              P01: initialLive.P01.map((o) => ({ ...o })),
+            };
+            this.recomputeViewLines();
+            void this.saveLinesToFirestore();
           }
-          const fsLines = data.lines ?? {};
-          this.draftLines = {
-            B01: ((fsLines.B01 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
-            B02: ((fsLines.B02 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
-            P01: ((fsLines.P01 as BoardOrder[]) ?? []).map((o) => ({ ...o })),
-          };
-        } else {
-          this.lastPublishedText = "";
-          this.draftLines = {
-            B01: initialLive.B01.map((o) => ({ ...o })),
-            B02: initialLive.B02.map((o) => ({ ...o })),
-            P01: initialLive.P01.map((o) => ({ ...o })),
-          };
           this.recomputeViewLines();
-          void this.saveLinesToFirestore();
+          this.loading = false;
+        },
+        (err) => {
+          console.error("Realtidsfel på planering:", err);
+          this.loading = false;
         }
-        this.recomputeViewLines();
-        this.loading = false;
-      });
+      );
     } catch (err: any) {
       if (version !== this.loadVersion) return;
       console.error("Setup error i production-planner:", err);
@@ -1633,7 +1725,18 @@ export class ProductionPlanner extends LitElement {
               `
             : html`
                 ${this.hasUnpublishedChanges
-                  ? html`<span class="draft-badge dirty" title="Utkastet delas i realtid mellan planerare – klicka Publicera för att skicka ut till operatörerna.">
+                  ? html`<span
+                      class="draft-badge dirty"
+                      title=${this.unpublishedDetails.length > 0
+                        ? [
+                            "Opublicerade ändringar (klicka Publicera för att skicka ut):",
+                            ...this.unpublishedDetails.slice(0, 8),
+                            ...(this.unpublishedDetails.length > 8
+                              ? [`... (+${this.unpublishedDetails.length - 8} till)`]
+                              : []),
+                          ].join("\n")
+                        : "Utkastet delas i realtid mellan planerare – klicka Publicera för att skicka ut till operatörerna."}
+                    >
                       ${faIcon("clock")} Opublicerade ändringar
                     </span>`
                   : html`<span class="draft-badge live" title="Utkastet matchar live orders för operatörerna.">

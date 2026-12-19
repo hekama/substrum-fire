@@ -48,7 +48,9 @@ function formatSwedishDateTime(val: any): string {
 export function buildBatchReportMarkdown(
   batchDocId: string,
   batch: Record<string, any>,
-  controls: Array<{ id: string; data: Record<string, any> }>
+  controls: Array<{ id: string; data: Record<string, any> }>,
+  packagingControls: Array<{ id: string; data: Record<string, any> }> = [],
+  packagingScans: Array<{ id: string; data: Record<string, any> }> = []
 ): { filename: string; title: string; markdown: string } {
   const date = String(batch.date ?? new Date().toISOString().slice(0, 10));
   const line = String(batch.line ?? "–");
@@ -139,6 +141,47 @@ export function buildBatchReportMarkdown(
       lines.push("### AI-märkningsnoteringar");
       for (const c of aiNotes) {
         lines.push(`- **${c.data.time ?? "–"}:** ${c.data.reasoning}`);
+      }
+      lines.push("");
+    }
+  }
+
+  if (packagingControls.length > 0 || packagingScans.length > 0) {
+    lines.push(`## Kartongvikare / Packkontroll P02 (${packagingControls.length} st)`);
+    if (packagingControls.length > 0) {
+      lines.push(
+        "| Kolumn | Tid | Kartong Batch | Burketikett | Limmad kartong | Krympplast Batch | Kolli/pall | Plastad pall | Pallmärkning | Körda pall | Tråg-/Kartongetikett | Sign |",
+        "| --- | --- | --- | --- | --- | --- | ---: | --- | --- | ---: | --- | --- |"
+      );
+      const sortedPkg = [...packagingControls].sort(
+        (a, b) =>
+          Number(a.data.slotIndex ?? 0) - Number(b.data.slotIndex ?? 0) ||
+          String(a.data.time ?? "").localeCompare(String(b.data.time ?? ""))
+      );
+      for (const p of sortedPkg) {
+        const d = p.data;
+        const colName = d.slotIndex === 0 || d.slotType === "startup" ? "Uppstart" : `Tim ${d.slotIndex}`;
+        const canLbl = [d.canLabelOk, d.canLabelBatchNo].filter(Boolean).join(" / ");
+        const palMark = [d.palletMarkingArticleNo, d.palletMarkingBatchNo].filter(Boolean).join(" / ");
+        lines.push(
+          `| ${mdCell(colName)} | ${mdCell(d.time)} | ${mdCell(d.cartonBatchNo)} | ${mdCell(canLbl)} | ${mdCell(d.gluedCartonOk)} | ${mdCell(d.shrinkFilmBatchNo)} | ${mdCell(d.casesPerPallet)} | ${mdCell(d.wrappedPalletOk)} | ${mdCell(palMark)} | ${mdCell(d.palletsProduced)} | ${mdCell(d.trayOrCartonLabelOk)} | ${mdCell(d.signature)} |`
+        );
+      }
+      lines.push("");
+    }
+
+    if (packagingScans.length > 0) {
+      lines.push(`### Skannade material- & pallflaggor (${packagingScans.length} st)`);
+      lines.push(
+        "| Material | Batchkod | Art.nr | Bildstatus | Fil | Skannad av |",
+        "| --- | --- | --- | --- | --- | --- |"
+      );
+      for (const s of packagingScans) {
+        const d = s.data;
+        const imgStatus = d.imageReused ? "Återanvänd originalbild" : d.storageSaved ? "Ny bild sparad" : "Ingen bild";
+        lines.push(
+          `| ${mdCell(d.materialType)} | ${mdCell(d.batchCode)} | ${mdCell(d.articleNo)} | ${mdCell(imgStatus)} | ${mdCell(d.storagePath)} | ${mdCell(d.createdBy)} |`
+        );
       }
       lines.push("");
     }
@@ -411,14 +454,24 @@ async function persistExport(params: {
 /** Intern: exportera färdig batchrapport till Cloud Storage + ev. Drive (SubstrumNotes) */
 export async function exportBatchSummaryInternal(batchDocId: string, actorEmail: string) {
   const batchRef = db.collection("batches").doc(batchDocId);
-  const [batchSnap, controlsSnap] = await Promise.all([
+  const [batchSnap, controlsSnap, pkgControlsSnap, pkgScansSnap] = await Promise.all([
     batchRef.get(),
     batchRef.collection("controls").get(),
+    batchRef.collection("packaging_controls").get(),
+    batchRef.collection("packaging_scans").get(),
   ]);
   if (!batchSnap.exists) return null;
   const batch = batchSnap.data() ?? {};
   const controls = controlsSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
-  const { filename, title, markdown } = buildBatchReportMarkdown(batchDocId, batch, controls);
+  const pkgControls = pkgControlsSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  const pkgScans = pkgScansSnap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  const { filename, title, markdown } = buildBatchReportMarkdown(
+    batchDocId,
+    batch,
+    controls,
+    pkgControls,
+    pkgScans
+  );
 
   return persistExport({
     kind: "batch",
@@ -513,12 +566,19 @@ export const downloadNotebookLmExport = onCall(async (request) => {
   let built: { filename: string; title: string; markdown: string };
   if (kind === "batch") {
     const ref = db.collection("batches").doc(refId);
-    const [bSnap, cSnap] = await Promise.all([ref.get(), ref.collection("controls").get()]);
+    const [bSnap, cSnap, pkgCtrlSnap, pkgScanSnap] = await Promise.all([
+      ref.get(),
+      ref.collection("controls").get(),
+      ref.collection("packaging_controls").get(),
+      ref.collection("packaging_scans").get(),
+    ]);
     if (!bSnap.exists) throw new HttpsError("not-found", "Hittade inte batchen.");
     built = buildBatchReportMarkdown(
       refId,
       bSnap.data() ?? {},
-      cSnap.docs.map((d) => ({ id: d.id, data: d.data() }))
+      cSnap.docs.map((d) => ({ id: d.id, data: d.data() })),
+      pkgCtrlSnap.docs.map((d) => ({ id: d.id, data: d.data() })),
+      pkgScanSnap.docs.map((d) => ({ id: d.id, data: d.data() }))
     );
   } else {
     const ref = db.collection("shifts").doc(refId);

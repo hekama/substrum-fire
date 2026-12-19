@@ -52,7 +52,7 @@ service cloud.firestore {
       }
     }
 
-    // Batcher & KVA-03-01 kontrollrapporter: realtidsläsning för aktiva användare, skrivning via Cloud Functions
+    // Batcher & KVA-03-01 / P02 Kartongvikare: realtidsläsning för aktiva användare, skrivning via Cloud Functions
     match /batches/{batchId} {
       allow read: if isActiveUser();
       allow write: if false;
@@ -61,6 +61,22 @@ service cloud.firestore {
         allow read: if isActiveUser();
         allow write: if false;
       }
+
+      match /packaging_controls/{controlId} {
+        allow read: if isActiveUser();
+        allow write: if false;
+      }
+
+      match /packaging_scans/{scanId} {
+        allow read: if isActiveUser();
+        allow write: if false;
+      }
+    }
+
+    // Kanoniskt bildregister för deduplicerade material-/pallflaggor
+    match /material_flag_images/{dedupKey} {
+      allow read: if isActiveUser();
+      allow write: if false;
     }
 
     // Personalplanering: Skiftlag & veckoschema
