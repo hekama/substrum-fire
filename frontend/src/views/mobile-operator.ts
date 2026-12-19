@@ -925,6 +925,35 @@ export class MobileOperator extends LitElement {
     }, 4000);
   }
 
+  private openedRecipeBancoArts = new Set<string>();
+
+  private async markProductSheetOk(
+    batchDocId: string,
+    opts?: { force?: boolean; silent?: boolean }
+  ): Promise<void> {
+    if (!batchDocId) return;
+    if (
+      !opts?.force &&
+      this.activeBatch?.id === batchDocId &&
+      this.activeBatch?.startupChecks?.productSheet === "OK"
+    ) {
+      return;
+    }
+    try {
+      await callFn("updateBatchReport", {
+        batchDocId,
+        startupChecks: { productSheet: "OK" },
+      });
+      if (!opts?.silent) {
+        this.showToast("Kontroll Produktblad satt till OK i KVA-03-01.");
+      }
+    } catch (err: any) {
+      if (!opts?.silent) {
+        this.showToast(err?.message ?? "Kunde inte uppdatera Kontroll Produktblad.");
+      }
+    }
+  }
+
   private async handleToggleLidAcknowledged(ack: boolean): Promise<void> {
     if (!this.activeBatch?.id) return;
     try {
@@ -1572,8 +1601,15 @@ export class MobileOperator extends LitElement {
                                   target="_blank"
                                   rel="noopener"
                                   class="btn btn-sm btn-secondary"
+                                  title=${activeBatch.startupChecks?.productSheet === "OK"
+                                    ? "Produktblad kontrollerat (OK i KVA-03-01)"
+                                    : "Öppna recept-PDF (sätter Kontroll Produktblad till OK)"}
+                                  @click=${() => void this.markProductSheetOk(activeBatch.id)}
                                 >
-                                  ${faIcon("filePdf")} Recept-PDF
+                                  ${activeBatch.startupChecks?.productSheet === "OK"
+                                    ? faIcon("check", { color: "#16a34a" })
+                                    : faIcon("filePdf")}
+                                  Recept-PDF
                                 </a>
                               `
                             : nothing}
@@ -2094,13 +2130,39 @@ export class MobileOperator extends LitElement {
                 this.startModalOpen = false;
                 this.startModalOrder = null;
               }}
-              @started=${(e: CustomEvent<{ autoSortbyteMin?: number | null }>) => {
+              @started=${(
+                e: CustomEvent<{
+                  appsheetId?: string;
+                  bancoArt?: string;
+                  recipeOpened?: boolean;
+                  autoSortbyteMin?: number | null;
+                }>
+              ) => {
+                const bancoArt = String(
+                  e.detail?.bancoArt ?? this.startModalOrder?.Banco_Art ?? ""
+                ).trim();
+                const shouldMarkProductSheet =
+                  Boolean(e.detail?.recipeOpened) ||
+                  (bancoArt !== "" && this.openedRecipeBancoArts.has(bancoArt));
+                if (bancoArt) this.openedRecipeBancoArts.delete(bancoArt);
+
                 this.startModalOpen = false;
                 this.startModalOrder = null;
+
+                if (shouldMarkProductSheet && e.detail?.appsheetId) {
+                  void this.markProductSheetOk(e.detail.appsheetId, {
+                    force: true,
+                    silent: true,
+                  });
+                }
+
+                const baseMsg = e.detail?.autoSortbyteMin
+                  ? `Batch startad och automatiskt Sortbyte-stopp (${e.detail.autoSortbyteMin} min) bokfört!`
+                  : "Batch startad!";
                 this.showToast(
-                  e.detail?.autoSortbyteMin
-                    ? `Batch startad och automatiskt Sortbyte-stopp (${e.detail.autoSortbyteMin} min) bokfört!`
-                    : "Batch startad!"
+                  shouldMarkProductSheet
+                    ? `${baseMsg} Kontroll Produktblad satt till OK.`
+                    : baseMsg
                 );
               }}
             ></sub-batch-start-modal>
@@ -2230,6 +2292,16 @@ export class MobileOperator extends LitElement {
         ? html`
             <sub-bom-info-modal
               .target=${this.bomModalTarget}
+              @recipe-opened=${(e: CustomEvent<{ bancoArt?: string }>) => {
+                const openedArt = String(e.detail?.bancoArt ?? "").trim();
+                if (openedArt) this.openedRecipeBancoArts.add(openedArt);
+                if (
+                  activeBatch?.id &&
+                  (!openedArt || openedArt === String(activeBatch.bancoArt ?? "").trim())
+                ) {
+                  void this.markProductSheetOk(activeBatch.id);
+                }
+              }}
               @close=${() => (this.bomModalTarget = null)}
             ></sub-bom-info-modal>
           `

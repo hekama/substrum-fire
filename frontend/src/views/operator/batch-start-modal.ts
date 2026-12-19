@@ -37,6 +37,7 @@ export class SubBatchStartModal extends LitElement {
   @state() private loadingArticle = false;
   @state() private error = "";
   @state() private saving = false;
+  @state() private recipeOpened = false;
 
   connectedCallback(): void {
     super.connectedCallback();
@@ -156,7 +157,11 @@ export class SubBatchStartModal extends LitElement {
       });
 
       this.dispatchEvent(
-        new CustomEvent("started", { detail: res, bubbles: true, composed: true })
+        new CustomEvent("started", {
+          detail: { ...res, bancoArt, recipeOpened: this.recipeOpened },
+          bubbles: true,
+          composed: true,
+        })
       );
     } catch (err: any) {
       this.error = err?.message ?? "Kunde inte starta batchen.";
@@ -268,8 +273,12 @@ export class SubBatchStartModal extends LitElement {
                               rel="noopener"
                               class="btn btn-sm btn-secondary"
                               style="min-height:32px;"
+                              @click=${() => {
+                                this.recipeOpened = true;
+                              }}
                             >
-                              ${faIcon("filePdf")} Öppna recept-PDF (Google Drive)
+                              ${faIcon(this.recipeOpened ? "check" : "filePdf", this.recipeOpened ? { color: "#16a34a" } : undefined)}
+                              Öppna recept-PDF (Google Drive)
                             </a>
                           </div>
                         `

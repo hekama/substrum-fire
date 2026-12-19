@@ -228,6 +228,14 @@ export class SubBomInfoModal extends LitElement {
                       target="_blank"
                       rel="noopener"
                       class="btn btn-primary"
+                      @click=${() =>
+                        this.dispatchEvent(
+                          new CustomEvent("recipe-opened", {
+                            detail: { bancoArt: this.target?.bancoArt },
+                            bubbles: true,
+                            composed: true,
+                          })
+                        )}
                     >
                       ${faIcon("upRightFromSquare")} Öppna recept
                     </a>

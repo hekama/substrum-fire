@@ -255,15 +255,44 @@ export class KvaReport extends LitElement {
       padding-bottom: 12px;
     }
 
-    /* A4 liggande ark */
+    /* A4 liggande ark (extra toppmarginal för hålslag i pärm) */
     .sheet {
       width: 297mm;
       min-height: 190mm;
       margin: 0 auto;
       background: #fff;
-      padding: 10mm 12mm;
+      padding: 22mm 12mm 10mm;
       box-shadow: 0 4px 20px rgba(15, 23, 42, 0.16);
       border-radius: 4px;
+    }
+
+    .add-row-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    .add-row-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 8px;
+      border: none;
+      background: #0d9488;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1rem;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(13, 148, 136, 0.28);
+      transition: background 0.12s, transform 0.1s;
+    }
+
+    .add-row-btn:hover {
+      background: #0f766e;
+      transform: scale(1.04);
     }
 
     .doc-header {
@@ -488,7 +517,7 @@ export class KvaReport extends LitElement {
       .sheet {
         width: 100%;
         min-height: auto;
-        padding: 0;
+        padding: 14mm 0 0;
         box-shadow: none;
       }
       td input,
@@ -805,7 +834,7 @@ export class KvaReport extends LitElement {
   <meta charset="UTF-8" />
   <title>KVA-03-01 – ${escapeHtml(b.batchId)} – Kontroll Tappning</title>
   <style>
-    @page { size: A4 landscape; margin: 8mm; }
+    @page { size: A4 landscape; margin: 22mm 8mm 8mm 8mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; font-family: Arial, Helvetica, sans-serif; font-size: 11px; color: #000; background: #fff; }
     .doc-header { display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: start; margin-bottom: 10px; }
@@ -979,9 +1008,6 @@ export class KvaReport extends LitElement {
 
     return html`
       <div class="toolbar">
-        ${!this.readonly
-          ? html`<button type="button" @click=${this.handleAddRow}>+ Lägg till kontrollrad</button>`
-          : ""}
         <button type="button" class="secondary" @click=${this.handlePrintPdf}>
           ${faIcon("print")} Skriv ut / Spara som PDF
         </button>
@@ -1038,6 +1064,11 @@ export class KvaReport extends LitElement {
                           target="_blank"
                           rel="noopener noreferrer"
                           style="color:#1d4ed8;font-weight:700;text-decoration:underline;"
+                          @click=${() => {
+                            if (!this.readonly && this.batch?.startupChecks?.productSheet !== "OK") {
+                              void this.patchStartupCheck("productSheet", "OK", true);
+                            }
+                          }}
                         >
                           ${rec.label} ${faIcon("upRightFromSquare", { size: "0.85em" })}
                         </a>
@@ -1265,7 +1296,7 @@ export class KvaReport extends LitElement {
                 ? html`
                     <tr>
                       <td colspan="11" class="empty-row">
-                        Inga timkontroller loggade ännu — klicka på <strong>+ Lägg till kontrollrad</strong> eller logga från mobilen.
+                        Inga timkontroller loggade ännu — klicka på <strong>+</strong> nedan eller logga från mobilen.
                       </td>
                     </tr>
                   `
@@ -1422,6 +1453,22 @@ export class KvaReport extends LitElement {
                   )}
             </tbody>
           </table>
+          ${!this.readonly
+            ? html`
+                <div class="add-row-wrap no-print">
+                  <button
+                    type="button"
+                    class="add-row-btn"
+                    title="Lägg till kontrollrad"
+                    aria-label="Lägg till kontrollrad"
+                    @click=${this.handleAddRow}
+                  >
+                    ${faIcon("plus")}
+                  </button>
+                  <span style="font-size:0.78rem;color:#64748b;">Lägg till kontrollrad</span>
+                </div>
+              `
+            : ""}
         </div>
       </div>
 
