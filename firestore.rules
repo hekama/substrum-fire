@@ -134,9 +134,40 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // NotebookLM-exportmetadata: läsning för admin/planner/viewer, skrivning via Cloud Functions
+    // NotebookLM-exportmetadata: läsning för admin/planner/qa/viewer, skrivning via Cloud Functions
     match /notebooklm_exports/{exportId} {
-      allow read: if hasRole(['admin', 'planner', 'viewer']);
+      allow read: if hasRole(['admin', 'planner', 'qa', 'viewer']);
+      allow write: if false;
+    }
+
+    // Migrerad MySQL/AppSheet-historik: enbart läsning för admin & QA (skrivskyddat arkiv)
+    match /batches_history/{batchId} {
+      allow read: if hasRole(['admin', 'qa']);
+      allow write: if false;
+
+      match /controls/{controlId} {
+        allow read: if hasRole(['admin', 'qa']);
+        allow write: if false;
+      }
+    }
+
+    match /stops_history/{stopId} {
+      allow read: if hasRole(['admin', 'qa']);
+      allow write: if false;
+    }
+
+    match /deviations_history/{deviationId} {
+      allow read: if hasRole(['admin', 'qa']);
+      allow write: if false;
+    }
+
+    match /shifts_history/{shiftId} {
+      allow read: if hasRole(['admin', 'qa']);
+      allow write: if false;
+    }
+
+    match /checklists_history/{checkId} {
+      allow read: if hasRole(['admin', 'qa']);
       allow write: if false;
     }
 

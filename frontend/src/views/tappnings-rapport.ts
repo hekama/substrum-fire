@@ -1,6 +1,15 @@
 import { LitElement, html, css, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { collection, doc, onSnapshot, query, Unsubscribe, where } from "firebase/firestore";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  query,
+  Unsubscribe,
+  where,
+} from "firebase/firestore";
 import { db, callFn } from "../firebase";
 import { faIcon } from "../utils/icons";
 
@@ -134,8 +143,13 @@ function calcCanDiscrepancies(b: ShiftBatchDoc): {
 @customElement("tappnings-rapport")
 export class TappningsRapport extends LitElement {
   @property({ type: String }) shiftId = "";
+  @property({ type: String }) collectionName: "shifts" | "shifts_history" = "shifts";
   @property({ type: Boolean }) readonly = false;
   @property({ type: String }) defaultSign = "";
+
+  private get isHistory(): boolean {
+    return this.collectionName === "shifts_history";
+  }
 
   @state() private shiftDoc: ShiftDoc | null = null;
   @state() private batches: ShiftBatchDoc[] = [];
@@ -445,7 +459,7 @@ export class TappningsRapport extends LitElement {
   `;
 
   protected updated(changed: PropertyValues) {
-    if (changed.has("shiftId")) {
+    if (changed.has("shiftId") || changed.has("collectionName")) {
       this.subscribeShift();
     }
   }
@@ -464,6 +478,165 @@ export class TappningsRapport extends LitElement {
     this.inFlightBatchIds.clear();
   }
 
+  private toNumOrNull(val: unknown): number | null {
+    if (val === null || val === undefined || String(val).trim() === "") return null;
+    const n = Number(String(val).replace(",", "."));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  private parseDurationMinutes(durRaw: unknown): number | null {
+    const s = String(durRaw ?? "").trim();
+    const m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+    if (!m) return null;
+    return Number(m[1]) * 60 + Number(m[2]) + Math.round(Number(m[3] ?? 0) / 60);
+  }
+
+  private async loadHistoricalShift(sid: string) {
+    try {
+      const [shiftSnap, batchesSnap, stopsSnap, devsSnap, staffSnap] = await Promise.all([
+        getDoc(doc(db, "shifts_history", sid)),
+        getDocs(query(collection(db, "batches_history"), where("Shift_Ref", "==", sid))),
+        getDocs(query(collection(db, "stops_history"), where("Shift_Ref", "==", sid))),
+        getDocs(query(collection(db, "deviations_history"), where("Shift_Ref", "==", sid))),
+        getDocs(collection(db, "staff")),
+      ]);
+
+      if (this.shiftId !== sid) return;
+
+      if (!shiftSnap.exists()) {
+        this.shiftDoc = null;
+        this.loading = false;
+        return;
+      }
+
+      const staffNames = new Map<string, string>();
+      staffSnap.forEach((d) => {
+        const s = d.data();
+        const name = String(s.name ?? s.Name ?? "").trim();
+        if (!name) return;
+        staffNames.set(d.id, name);
+        if (s.personalId != null) staffNames.set(String(s.personalId), name);
+        if (s.id != null) staffNames.set(String(s.id), name);
+      });
+      const resolveStaff = (raw: unknown): string => {
+        const s = String(raw ?? "").trim();
+        if (!s) return "";
+        return staffNames.get(s) ?? s;
+      };
+
+      const d = shiftSnap.data();
+      const date = String(d.Date ?? d.date ?? "").slice(0, 10);
+      const line = String(d.Line ?? d.line ?? "");
+      const shiftType = String(d.Shift_Type ?? d.shift ?? "");
+      const p01Name = resolveStaff(d.P01);
+      const refRaw = String(d.Refractometer ?? "").trim().toLowerCase();
+      const brixStatus =
+        refRaw === "1" || refRaw === "ok" || refRaw === "true"
+          ? "OK"
+          : refRaw === "0" || refRaw === "ej ok" || refRaw === "false"
+          ? "EJ OK"
+          : "";
+
+      const avvikelser: ShiftAvvikelse[] = [];
+      devsSnap.forEach((devDoc) => {
+        const dv = devDoc.data();
+        const rawSign = String(dv.Signed_By ?? dv.signedBy ?? "");
+        const isInline = rawSign.startsWith("data:image/");
+        avvikelser.push({
+          id: devDoc.id,
+          bancoArt: String(dv.Banco_Art ?? dv.bancoArt ?? ""),
+          fault: String(dv.Fault ?? dv.fault ?? ""),
+          amount: this.toNumOrNull(dv.Amount ?? dv.amount),
+          signedBy: isInline ? "" : rawSign.includes("/") ? "Signerad" : rawSign,
+          signatureImage: isInline ? rawSign : "",
+        });
+      });
+
+      this.shiftDoc = {
+        shiftId: sid,
+        shiftRef: `${date} · ${line} ${shiftType}`.trim() || sid,
+        date,
+        line,
+        shift: shiftType,
+        status: "CLOSED",
+        operatorEmail: String(d.UserEmail ?? ""),
+        bemanning: {
+          p01: p01Name,
+          p02: resolveStaff(d.P02),
+          p03: resolveStaff(d.P03),
+          p04: resolveStaff(d.P04),
+          mixer: resolveStaff(d.Mixer),
+          warehouse: resolveStaff(d.Warehouse),
+        },
+        brixCalibration: {
+          status: brixStatus,
+          signature: p01Name || String(d.UserEmail ?? "").split("@")[0] || "",
+        },
+        avvikelser,
+      };
+
+      const bList: ShiftBatchDoc[] = [];
+      batchesSnap.forEach((bDoc) => {
+        const b = bDoc.data();
+        const startRaw = String(b.Start ?? b.startTime ?? "");
+        const stopRaw = String(b.Stop ?? b.stopTime ?? "");
+        bList.push({
+          id: bDoc.id,
+          batchId: String(b.BatchID ?? b.batchId ?? bDoc.id),
+          bancoArt: b.Banco_Art != null ? String(b.Banco_Art) : null,
+          name: String(b.Name ?? b.name ?? ""),
+          bb: String(b.BB ?? b.bb ?? "").slice(0, 10),
+          startTime: startRaw.length >= 5 ? startRaw.slice(0, 5) : startRaw,
+          stopTime: stopRaw.length >= 5 ? stopRaw.slice(0, 5) : stopRaw,
+          startCount: this.toNumOrNull(b.Start_Count) ?? 0,
+          stopCount: this.toNumOrNull(b.Stop_Count),
+          orderResult: this.toNumOrNull(b.Order_Result ?? b.Product_Count),
+          palletType: String(b.Pallet_Type ?? "EUR"),
+          emptiesPallets: this.toNumOrNull(b.Empties_Pallets),
+          emptiesLayers: this.toNumOrNull(b.Empties_Layers),
+          emptiesCansPerLayer: null,
+          emptiesLayersPerPallet: null,
+          productPallets: this.toNumOrNull(b.Product_Pallets),
+          productDfps: this.toNumOrNull(b.Product_DFPs),
+          liquidAmount: this.toNumOrNull(b.Liquid_Amount),
+          firstKontrollRow: String(b.Product_Quality ?? ""),
+          lastControlSignature: "",
+          receptBomSnapshot: b.DFP_Per_Pallet
+            ? { DFPs_Per_Pallet: Number(b.DFP_Per_Pallet), DFP_Size: 24 }
+            : null,
+        });
+      });
+      bList.sort((a, b) => (a.startTime ?? "").localeCompare(b.startTime ?? ""));
+      this.batches = bList;
+
+      const sList: ShiftStopDoc[] = [];
+      stopsSnap.forEach((sDoc) => {
+        const st = sDoc.data();
+        const startRaw = String(st.Start ?? st.start ?? "");
+        const stopRaw = String(st.Stop ?? st.stop ?? "");
+        const durRaw = String(st.Duration ?? st.duration ?? "");
+        sList.push({
+          stopId: sDoc.id,
+          bancoArt: String(st.Banco_Art ?? st.bancoArt ?? ""),
+          machine: String(st.Machine ?? st.machine ?? ""),
+          cause: String(st.Cause ?? st.cause ?? ""),
+          start: startRaw.length >= 5 ? startRaw.slice(0, 5) : startRaw,
+          stop: stopRaw.length >= 5 ? stopRaw.slice(0, 5) : stopRaw,
+          duration: durRaw.length >= 8 ? durRaw.slice(0, 8) : durRaw,
+          durationMin: this.parseDurationMinutes(durRaw),
+          type: String(st.Type ?? st.type ?? ""),
+        });
+      });
+      sList.sort((a, b) => (a.start ?? "").localeCompare(b.start ?? ""));
+      this.stops = sList;
+    } catch (err) {
+      console.error("Kunde inte ladda historisk Tappningsrapport:", err);
+      this.shiftDoc = null;
+    } finally {
+      if (this.shiftId === sid) this.loading = false;
+    }
+  }
+
   private subscribeShift() {
     this.cleanup();
     this.shiftDoc = null;
@@ -479,6 +652,11 @@ export class TappningsRapport extends LitElement {
 
     this.loading = true;
     const sid = this.shiftId;
+
+    if (this.isHistory) {
+      void this.loadHistoricalShift(sid);
+      return;
+    }
 
     this.unsubShift = onSnapshot(doc(db, "shifts", sid), (snap) => {
       if (snap.exists()) {
@@ -1021,7 +1199,9 @@ export class TappningsRapport extends LitElement {
           ${faIcon("print")} Skriv ut / Spara som PDF
         </button>
         <div class="spacer"></div>
-        ${this.syncStatus === "saving"
+        ${this.isHistory
+          ? html`<span class="sync-pill saved">${faIcon("boxArchive")} Migrerad historik (MySQL · Tappningsrapport)</span>`
+          : this.syncStatus === "saving"
           ? html`<span class="sync-pill saving">${faIcon("arrowsRotate")} Sparar...</span>`
           : this.syncStatus === "saved"
           ? html`<span class="sync-pill saved">${faIcon("check")} Synkad i realtid</span>`

@@ -256,7 +256,7 @@ function cleanNum(v: unknown): number | null {
 
 /** 1. Hämta artiklar, varumärken, förslagsvärden och veckans produktion från Firestore */
 export const getArticlesData = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const snap = await db.collection(ARTICLES_COLLECTION).get();
   const articles = snap.docs.map((docSnap) => mapDoc(docSnap.id, docSnap.data()));
@@ -627,7 +627,7 @@ export const archiveArticle = onCall(async (request) => {
 
 /** 5. Hämta ändringslogg 100 % från Firestore article_change_log (inkl. migrerad MySQL change_log) */
 export const getArticleChangeLog = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const fsSnap = await db
     .collection(CHANGE_LOG_COLLECTION)

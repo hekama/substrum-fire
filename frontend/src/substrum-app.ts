@@ -40,7 +40,8 @@ type AppTab =
   | "staff_plan"
   | "articles"
   | "schedule"
-  | "reports";
+  | "reports"
+  | "qa_reports";
 
 interface PlannedOrder {
   id: string;
@@ -525,6 +526,9 @@ export class SubstrumApp extends LitElement {
           if (this.userRole === "viewer" || this.userRole === "wh") {
             this.activeTab = "schedule";
             this.subscribeToLine(this.selectedLine);
+          } else if (this.userRole === "qa") {
+            this.activeTab = "qa_reports";
+            this.subscribeToLine(this.selectedLine);
           } else if (this.userRole === "op2") {
             this.activeTab = "packlog";
             await this.autoSelectLineFromSchedule();
@@ -591,6 +595,8 @@ export class SubstrumApp extends LitElement {
         return "Artiklar";
       case "reports":
         return "Rapporter";
+      case "qa_reports":
+        return "QA-Arkiv";
       case "schedule":
         return "Mitt Schema";
     }
@@ -819,6 +825,10 @@ export class SubstrumApp extends LitElement {
 
   private get canViewReports(): boolean {
     return ["admin", "planner", "viewer"].includes(this.userRole ?? "");
+  }
+
+  private get canAccessQaArchive(): boolean {
+    return this.userRole === "admin" || this.userRole === "qa";
   }
 
   private async runMigration(dryRun: boolean) {
@@ -1472,6 +1482,16 @@ export class SubstrumApp extends LitElement {
                 </button>
               `
             : ""}
+          ${this.canAccessQaArchive
+            ? html`
+                <button
+                  class="drawer-item ${this.activeTab === "qa_reports" ? "active" : ""}"
+                  @click=${() => this.selectTab("qa_reports")}
+                >
+                  ${faIcon("boxArchive")} QA-Arkiv
+                </button>
+              `
+            : ""}
 
           <div class="drawer-section">Personal & Schema</div>
           ${this.canPlan
@@ -1525,6 +1545,7 @@ export class SubstrumApp extends LitElement {
         this.activeTab === "wishlist" ||
         this.activeTab === "prod_plan" ||
         this.activeTab === "reports" ||
+        this.activeTab === "qa_reports" ||
         this.activeTab === "articles" ||
         (this.activeTab === "operator" &&
           (this.isBatchLocked ||
@@ -1606,6 +1627,9 @@ export class SubstrumApp extends LitElement {
         ${this.activeTab === "articles" ? html`<article-manager ?canEdit=${this.canPlan}></article-manager>` : ""}
         ${this.activeTab === "reports"
           ? html`<reports-archive ?canEdit=${this.canPlan} .defaultSign=${this.getDefaultInitials()}></reports-archive>`
+          : ""}
+        ${this.activeTab === "qa_reports" && this.canAccessQaArchive
+          ? html`<reports-archive qaMode ?canEdit=${this.userRole === "admin"} .defaultSign=${this.getDefaultInitials()}></reports-archive>`
           : ""}
       </main>
 
@@ -1751,7 +1775,7 @@ export class SubstrumApp extends LitElement {
                             @change=${(e: Event) =>
                               (this.migrationIncludeHistory = (e.target as HTMLInputElement).checked)}
                           />
-                          Inkludera historik (Batcher, Kontroller, Stopp)
+                          Inkludera historik (Skift, Checklistor, Batcher, Kontroller, Stopp)
                         </label>
                         <div style="display:flex;gap:0.5rem;margin-top:0.65rem;flex-wrap:wrap;">
                           <button

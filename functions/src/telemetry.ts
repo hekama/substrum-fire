@@ -5,6 +5,29 @@ import { onRequest } from "firebase-functions/v2/https";
 const VALID_LINES = new Set(["B01", "B02", "P01"]);
 const AUTO_STOP_THRESHOLD_MS = 2 * 60 * 1000; // 2 minuter stillestånd
 const SAMPLE_MIN_MS = 30 * 1000; // Max 1 punkt / 30 s om inget ändras signifikant
+const TOKEN_CACHE_TTL_MS = 60 * 1000;
+
+let cachedFirestoreToken: { value: string; expiresAt: number } | null = null;
+
+async function resolveExpectedTelemetryToken(): Promise<string> {
+  const envKey = String(process.env.NODERED_API_KEY || "").trim();
+  if (envKey) return envKey;
+
+  const now = Date.now();
+  if (cachedFirestoreToken && cachedFirestoreToken.expiresAt > now) {
+    return cachedFirestoreToken.value;
+  }
+
+  try {
+    const snap = await getFirestore().collection("config").doc("exports").get();
+    const token = String(snap.data()?.noderedToken ?? "").trim();
+    cachedFirestoreToken = { value: token, expiresAt: now + TOKEN_CACHE_TTL_MS };
+    return token;
+  } catch (err) {
+    console.warn("Kunde inte läsa config/exports.noderedToken:", err);
+    return "";
+  }
+}
 
 interface IncomingTelemetry {
   line: "B01" | "B02" | "P01";
@@ -94,17 +117,22 @@ export const ingestTelemetry = onRequest(
       return;
     }
 
-    const expectedKey = String(process.env.NODERED_API_KEY || "").trim();
+    const expectedKey = await resolveExpectedTelemetryToken();
     if (!expectedKey) {
       res.status(503).json({
-        error: "NODERED_API_KEY är inte konfigurerad i Cloud Functions ännu.",
+        error:
+          "Node-RED-token saknas. Sätt fältet 'noderedToken' i Firestore config/exports (eller miljövariabeln NODERED_API_KEY).",
       });
       return;
     }
 
-    const headerKey = String(req.headers["x-api-key"] || "").trim();
+    const authHeader = String(req.headers.authorization || "").trim();
+    const bearerKey = authHeader.toLowerCase().startsWith("bearer ")
+      ? authHeader.slice(7).trim()
+      : "";
+    const headerKey = String(req.headers["x-api-key"] || "").trim() || bearerKey;
     if (!headerKey || !safeKeyEquals(headerKey, expectedKey)) {
-      res.status(401).json({ error: "Ogiltig eller saknad x-api-key." });
+      res.status(401).json({ error: "Ogiltig eller saknad x-api-key / Bearer-token." });
       return;
     }
 

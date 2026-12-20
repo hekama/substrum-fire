@@ -1,6 +1,6 @@
 import { LitElement, html, css, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
-import { collection, doc, onSnapshot, Unsubscribe } from "firebase/firestore";
+import { collection, doc, getDoc, getDocs, onSnapshot, query, Unsubscribe, where } from "firebase/firestore";
 import { db, callFn } from "../firebase";
 import { faIcon } from "../utils/icons";
 import { resolveDriveRecipeLinks } from "./article-manager";
@@ -125,8 +125,17 @@ function isOutOfRange(val: number | null | undefined, spec: TargetSpec): boolean
 @customElement("kva-report")
 export class KvaReport extends LitElement {
   @property({ type: String }) batchDocId = "";
+  @property({ type: String }) collectionName: "batches" | "batches_history" = "batches";
   @property({ type: Boolean }) readonly = false;
   @property({ type: String }) defaultSign = "";
+
+  private get isHistory(): boolean {
+    return this.collectionName === "batches_history";
+  }
+
+  private get isReadonly(): boolean {
+    return this.readonly || this.isHistory;
+  }
 
   @state() private batch: BatchReportDoc | null = null;
   @state() private controls: ControlRowDoc[] = [];
@@ -549,7 +558,7 @@ export class KvaReport extends LitElement {
   }
 
   protected updated(changed: PropertyValues) {
-    if (changed.has("batchDocId")) {
+    if (changed.has("batchDocId") || changed.has("collectionName")) {
       this.lastAlertedSlotKey = "";
       this.subscribeBatch();
     }
@@ -569,6 +578,166 @@ export class KvaReport extends LitElement {
     this.inFlightRowIds.clear();
   }
 
+  private toNumOrNull(val: unknown): number | null {
+    if (val === null || val === undefined || String(val).trim() === "") return null;
+    const n = Number(String(val).replace(",", "."));
+    return Number.isFinite(n) ? n : null;
+  }
+
+  private normalizeBatchDoc(docId: string, data: Record<string, any>): BatchReportDoc {
+    const startRaw = String(data.startTime ?? data.Start ?? "");
+    const stopRaw = String(data.stopTime ?? data.Stop ?? "");
+    const dateRaw = String(data.date ?? data.Date ?? "");
+    const bbRaw = String(data.bb ?? data.BB ?? "");
+    return {
+      appsheetId: String(data.appsheetId ?? data.appsheet_id ?? docId),
+      batchId: String(data.batchId ?? data.BatchID ?? docId),
+      orderId: data.orderId ?? data.Order_Ref ?? null,
+      shiftRef: data.shiftRef ?? data.Shift_Ref ?? null,
+      shift: String(data.shift ?? data.Shift ?? ""),
+      line: String(data.line ?? data.Line ?? ""),
+      date: dateRaw.slice(0, 10),
+      startTime: startRaw.length >= 5 ? startRaw.slice(0, 5) : startRaw,
+      stopTime: stopRaw.length >= 5 ? stopRaw.slice(0, 5) : stopRaw,
+      bancoArt:
+        data.bancoArt != null
+          ? String(data.bancoArt)
+          : data.Banco_Art != null
+          ? String(data.Banco_Art)
+          : null,
+      name: String(data.name ?? data.Name ?? ""),
+      bb: bbRaw.slice(0, 10),
+      lidBatchNo: String(data.lidBatchNo ?? data.Lid_Batch_No ?? ""),
+      orderAmount: this.toNumOrNull(data.orderAmount ?? data.Order_Amount),
+      orderResult: this.toNumOrNull(
+        data.orderResult ?? data.Order_Result ?? data.Product_Count
+      ),
+      comment: String(data.comment ?? data.Comment ?? ""),
+      finished: this.isHistory ? true : Boolean(data.finished ?? data.Finished),
+      receptBomSnapshot: data.receptBomSnapshot ?? null,
+      startupChecks: this.isHistory
+        ? {
+            ...(data.startupChecks ?? {}),
+            productSheet: data.startupChecks?.productSheet || "OK",
+          }
+        : data.startupChecks ?? {},
+    };
+  }
+
+  private async attachFallbackArticleSnapshot(docId: string, bancoArt: string) {
+    try {
+      const artSnap = await getDoc(doc(db, "articles", bancoArt));
+      if (!artSnap.exists() || this.batchDocId !== docId || !this.batch) return;
+      if (this.batch.receptBomSnapshot) return;
+      const a = artSnap.data();
+      this.batch = {
+        ...this.batch,
+        receptBomSnapshot: {
+          Brix_Nominal: a.brixNominal ?? a.Brix_Nominal ?? null,
+          co2_Nominal: a.co2Nominal ?? a.co2_Nominal ?? null,
+          Pasteur_Temp: a.pasteurTemp ?? a.Pasteur_Temp ?? null,
+          Can: a.can ?? a.Can ?? null,
+          Lid: a.lid ?? a.Lid ?? null,
+          DFP_Tray: a.dfpTray ?? a.DFP_Tray ?? null,
+          co2_Setting_L1: a.co2SettingL1 ?? a.co2_Setting_L1 ?? null,
+          Mixer_Setting_L1: a.mixerSettingL1 ?? a.Mixer_Setting_L1 ?? null,
+          co2_Setting_L2: a.co2SettingL2 ?? a.co2_Setting_L2 ?? null,
+          Mixer_Setting_L2: a.mixerSettingL2 ?? a.Mixer_Setting_L2 ?? null,
+          Recepie_file: a.recipeFile ?? a.Recepie_file ?? null,
+        },
+      };
+    } catch {
+      // ignore optional fallback
+    }
+  }
+
+  private toOkFlag(val: unknown): string {
+    if (val === true || val === 1) return "OK";
+    if (val === false || val === 0) return "EJ OK";
+    const s = String(val ?? "").trim().toLowerCase();
+    if (!s) return "";
+    if (s === "1" || s === "ok" || s === "true" || s === "ja") return "OK";
+    if (s === "0" || s === "ej ok" || s === "false" || s === "nej") return "EJ OK";
+    return "";
+  }
+
+  private async attachHistoricalStartupChecks(docId: string, batch: BatchReportDoc) {
+    try {
+      const [shiftSnap, checkSnap] = await Promise.all([
+        batch.shiftRef ? getDoc(doc(db, "shifts_history", String(batch.shiftRef))) : Promise.resolve(null),
+        batch.batchId
+          ? getDocs(query(collection(db, "checklists_history"), where("BatchID", "==", batch.batchId)))
+          : Promise.resolve(null),
+      ]);
+
+      if (this.batchDocId !== docId || !this.batch) return;
+
+      const merged: Partial<StartupChecks> = { ...(this.batch.startupChecks ?? {}) };
+      const mergeCheck = (key: keyof StartupChecks, val: string) => {
+        if (!val) return;
+        if (!merged[key] || val === "OK") {
+          merged[key] = val;
+        }
+      };
+
+      if (shiftSnap?.exists()) {
+        const s = shiftSnap.data();
+        mergeCheck("cipControl", this.toOkFlag(s.CIP_Check ?? s.cipCheck));
+        mergeCheck("foaming", this.toOkFlag(s.Des_Filler ?? s.desFiller));
+        mergeCheck("fillLevelCheck", this.toOkFlag(s.Fill_Level ?? s.fillLevel));
+        mergeCheck("dateCheck", this.toOkFlag(s.Date_Marker ?? s.dateMarker));
+        mergeCheck("rinseWater", this.toOkFlag(s.RinserType ?? s.rinserType));
+
+        const p01Raw = String(s.P01 ?? "").trim();
+        if (p01Raw && !merged.operatorSign) {
+          let p01Label = p01Raw;
+          try {
+            const stSnap = await getDoc(doc(db, "staff", p01Raw));
+            if (stSnap.exists()) {
+              p01Label = String(stSnap.data().name ?? stSnap.data().Name ?? p01Raw);
+            } else if (s.UserEmail) {
+              p01Label = String(s.UserEmail).split("@")[0];
+            }
+          } catch {
+            if (s.UserEmail) p01Label = String(s.UserEmail).split("@")[0];
+          }
+          merged.operatorSign = p01Label;
+        }
+      }
+
+      if (checkSnap && !checkSnap.empty) {
+        checkSnap.forEach((d) => {
+          const c = d.data();
+          const typeStr = String(c.Type ?? c.type ?? "").toLowerCase();
+          const nameStr = String(c.Name ?? c.name ?? "").toLowerCase();
+          const flag = this.toOkFlag(c.Checked ?? c.checked);
+          if (!flag) return;
+          if (typeStr.includes("product") || nameStr.includes("produktblad") || nameStr.includes("recept")) {
+            mergeCheck("productSheet", flag);
+          } else if (typeStr.includes("cip") || nameStr.includes("cip")) {
+            mergeCheck("cipControl", flag);
+          } else if (typeStr.includes("des_filler") || nameStr.includes("skum") || nameStr.includes("desinf")) {
+            mergeCheck("foaming", flag);
+          } else if (typeStr.includes("fill_level") || nameStr.includes("nivå") || nameStr.includes("fyllhöjd")) {
+            mergeCheck("fillLevelCheck", flag);
+          } else if (typeStr.includes("date") || nameStr.includes("datum")) {
+            mergeCheck("dateCheck", flag);
+          } else if (typeStr.includes("rinser") || nameStr.includes("rinser") || nameStr.includes("skölj")) {
+            mergeCheck("rinseWater", flag);
+          }
+        });
+      }
+
+      if (this.batchDocId !== docId || !this.batch) return;
+      this.batch = {
+        ...this.batch,
+        startupChecks: merged,
+      };
+    } catch {
+      // ignore optional lookup errors if shifts_history / checklists_history not yet migrated
+    }
+  }
+
   private subscribeBatch() {
     this.cleanupSubscriptions();
     this.batch = null;
@@ -583,12 +752,20 @@ export class KvaReport extends LitElement {
 
     this.loading = true;
     const docId = this.batchDocId;
+    const colName = this.collectionName || "batches";
 
-    this.unsubBatch = onSnapshot(doc(db, "batches", docId), (snap) => {
+    this.unsubBatch = onSnapshot(doc(db, colName, docId), (snap) => {
       if (snap.exists()) {
         // Skydda pågående lokal redigering mot att ett föråldrat snapshot skriver över rutan
         if (!this.dirtyBatch && this.batchSaveInFlight === 0) {
-          this.batch = snap.data() as BatchReportDoc;
+          const normalized = this.normalizeBatchDoc(docId, snap.data());
+          this.batch = normalized;
+          if (this.isHistory) {
+            if (!normalized.receptBomSnapshot && normalized.bancoArt) {
+              void this.attachFallbackArticleSnapshot(docId, normalized.bancoArt);
+            }
+            void this.attachHistoricalStartupChecks(docId, normalized);
+          }
         }
       } else {
         this.batch = null;
@@ -596,7 +773,7 @@ export class KvaReport extends LitElement {
       this.loading = false;
     });
 
-    this.unsubControls = onSnapshot(collection(db, "batches", docId, "controls"), (snap) => {
+    this.unsubControls = onSnapshot(collection(db, colName, docId, "controls"), (snap) => {
       const localById = new Map(this.controls.map((r) => [r.controlId, r]));
       const list: ControlRowDoc[] = [];
       snap.forEach((d) => {
@@ -606,28 +783,50 @@ export class KvaReport extends LitElement {
           return;
         }
         const data = d.data();
+        const rawTime = String(data.time ?? data.Time ?? "");
+        const rawSigImg = String(data.signatureImage ?? data.Signature_Image ?? "");
+        const isInlineSig = rawSigImg.startsWith("data:image/");
+        const rawSigText = String(data.signature ?? "");
+        const resolvedSig =
+          rawSigText || (!isInlineSig && rawSigImg ? "Signerad" : "");
+        const rawMarking = String(data.markingImage ?? data.Marking_Image ?? "");
+        const viewableMarking =
+          rawMarking.startsWith("data:image/") ||
+          rawMarking.startsWith("http://") ||
+          rawMarking.startsWith("https://")
+            ? rawMarking
+            : "";
+
         list.push({
           controlId: d.id,
-          time: String(data.time ?? ""),
-          curAmount: data.curAmount != null ? Number(data.curAmount) : null,
-          taste: String(data.taste ?? ""),
-          aroma: String(data.aroma ?? ""),
-          appearence: String(data.appearence ?? ""),
-          fillLevel: String(data.fillLevel ?? ""),
-          brix: data.brix != null ? Number(data.brix) : null,
-          co2: data.co2 != null ? Number(data.co2) : null,
-          pasteurReading: data.pasteurReading != null ? Number(data.pasteurReading) : null,
-          pH: data.pH != null ? Number(data.pH) : null,
-          signature: String(data.signature ?? ""),
-          signatureImage: String(data.signatureImage ?? ""),
-          markingImage: String(data.markingImage ?? ""),
-          markingCheck: data.markingCheck ?? null,
-          createdAt: data.createdAt,
+          time: rawTime.length >= 5 ? rawTime.slice(0, 5) : rawTime,
+          curAmount: this.toNumOrNull(data.curAmount ?? data.Cur_Amount),
+          taste: String(data.taste ?? data.Taste ?? ""),
+          aroma: String(data.aroma ?? data.Aroma ?? ""),
+          appearence: String(data.appearence ?? data.Appearence ?? ""),
+          fillLevel: String(data.fillLevel ?? data.Fill_Level ?? ""),
+          brix: this.toNumOrNull(data.brix ?? data.Brix),
+          co2: this.toNumOrNull(data.co2 ?? data.CO2),
+          pasteurReading: this.toNumOrNull(data.pasteurReading ?? data.Pasteur_Reading),
+          pH: this.toNumOrNull(data.pH),
+          signature: resolvedSig,
+          signatureImage: isInlineSig ? rawSigImg : "",
+          markingImage: viewableMarking,
+          markingCheck: data.markingCheck ?? data.Marking_Check ?? null,
+          createdAt: data.createdAt ?? data.Control_Datetime ?? null,
         });
       });
       list.sort((a, b) => {
-        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        const ta = a.createdAt?.toMillis
+          ? a.createdAt.toMillis()
+          : typeof a.createdAt === "string"
+          ? Date.parse(a.createdAt) || 0
+          : 0;
+        const tb = b.createdAt?.toMillis
+          ? b.createdAt.toMillis()
+          : typeof b.createdAt === "string"
+          ? Date.parse(b.createdAt) || 0
+          : 0;
         if (ta !== tb) return ta - tb;
         return a.time.localeCompare(b.time);
       });
@@ -648,14 +847,14 @@ export class KvaReport extends LitElement {
     patch: Partial<Pick<BatchReportDoc, "date" | "startTime" | "stopTime" | "bb" | "lidBatchNo" | "comment">>,
     immediate = false
   ) {
-    if (this.readonly || !this.batch) return;
+    if (this.isReadonly || !this.batch) return;
     this.batch = { ...this.batch, ...patch };
     this.dirtyBatch = true;
     if (immediate) void this.flushBatchSave();
   }
 
   private patchStartupCheck(field: keyof StartupChecks, value: string, immediate = false) {
-    if (this.readonly || !this.batch) return;
+    if (this.isReadonly || !this.batch) return;
     this.batch = {
       ...this.batch,
       startupChecks: {
@@ -696,7 +895,7 @@ export class KvaReport extends LitElement {
   }
 
   private async handleAddRow() {
-    if (this.readonly || !this.batch) return;
+    if (this.isReadonly || !this.batch) return;
     const now = new Date();
     const timeStr = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     this.syncStatus = "saving";
@@ -1034,7 +1233,9 @@ export class KvaReport extends LitElement {
             `
           : ""}
         <div class="spacer"></div>
-        ${this.syncStatus === "saving"
+        ${this.isHistory
+          ? html`<span class="sync-pill saved">${faIcon("boxArchive")} Migrerad historik (MySQL · KVA-03-01)</span>`
+          : this.syncStatus === "saving"
           ? html`<span class="sync-pill saving">${faIcon("arrowsRotate")} Sparar till Firestore...</span>`
           : this.syncStatus === "saved"
           ? html`<span class="sync-pill saved">${faIcon("check")} Synkad i realtid</span>`

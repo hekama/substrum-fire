@@ -515,7 +515,7 @@ export async function exportShiftSummaryInternal(shiftId: string, actorEmail: st
 
 /** 1. Lista exporterade NotebookLM-sammanfattningar + status på `config/drive` */
 export const getNotebookLmExports = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "viewer"]);
 
   const [cfgSnap, listSnap] = await Promise.all([
     db.doc(CONFIG_DRIVE_PATH).get(),
@@ -557,7 +557,7 @@ export const getNotebookLmExports = onCall(async (request) => {
 
 /** 2. Ladda ner Markdown-innehållet för en batch- eller skiftrapport (hämtar från Storage eller återskapar direkt) */
 export const downloadNotebookLmExport = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "viewer"]);
   const { kind, refId } = (request.data ?? {}) as { kind?: "batch" | "shift"; refId?: string };
   if (!kind || !refId) {
     throw new HttpsError("invalid-argument", "'kind' och 'refId' krävs.");

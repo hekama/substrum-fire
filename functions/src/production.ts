@@ -238,7 +238,7 @@ async function updateOrderProgressInFirestore(
 
 /** 1. Hämta planerade/pågående ordrar för en linje från Firestore orders (exakt samma vecka & sortOrder som Produktionsplanering) */
 export const getLineOrders = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const { line, includeCompleted = false, week, year } = (request.data ?? {}) as {
     line?: string;
@@ -266,7 +266,7 @@ export const getLineOrders = onCall(async (request) => {
 
 /** 1b. Hämta artikelinformation + föreslaget BatchID, Bäst före & Starträknare */
 export const getArticleInfo = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const { bancoArt, orderId } = (request.data ?? {}) as {
     bancoArt?: string;
@@ -315,7 +315,7 @@ export const getArticleInfo = onCall(async (request) => {
 
 /** 1c. Hämta maskiner för en linje från Firestore `machines` */
 export const getLineMachines = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const { line } = (request.data ?? {}) as { line?: string };
   if (!line) {

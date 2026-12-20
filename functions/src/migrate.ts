@@ -35,7 +35,7 @@ interface OtherTableInfo {
 }
 
 const CORE_TABLES = ["Artiklar", "Personal", "Maskiner", "Produktion", "change_log", "Avvikelser"] as const;
-const HISTORY_TABLES = ["Batcher", "Kontroller", "Stopp"] as const;
+const HISTORY_TABLES = ["Skift", "Checklistor", "Batcher", "Kontroller", "Stopp"] as const;
 
 const FIRESTORE_DOC_SAFE_BYTES = 900_000;
 const BATCH_CHUNK_SIZE = 400;
@@ -555,6 +555,16 @@ export const migrateMysqlToFirestore = onCall(
 
     // 3. Historiktabeller (valfritt — läggs i separata *_history-samlingar så live batches/shifts ej krockar)
     if (includeHistory) {
+      await runCollection("Skift", "shifts_history", (row, idx) => {
+        const m = mapHistoryGeneric(row, idx, "shift", ["ID", "id", "appsheet_id"]);
+        return { path: `shifts_history/${m.id}`, doc: m.doc };
+      });
+
+      await runCollection("Checklistor", "checklists_history", (row, idx) => {
+        const m = mapHistoryGeneric(row, idx, "chk", ["ID", "id", "appsheet_id"]);
+        return { path: `checklists_history/${m.id}`, doc: m.doc };
+      });
+
       await runCollection("Batcher", "batches_history", (row, idx) => {
         const m = mapHistoryGeneric(row, idx, "batch", [
           "appsheet_id",
@@ -562,7 +572,15 @@ export const migrateMysqlToFirestore = onCall(
           "id",
           "ID",
         ]);
-        return { path: `batches_history/${m.id}`, doc: m.doc };
+        return {
+          path: `batches_history/${m.id}`,
+          doc: {
+            ...m.doc,
+            startupChecks: {
+              productSheet: "OK",
+            },
+          },
+        };
       });
 
       await runCollection("Kontroller", "batches_history/{parentId}/controls", (row, idx) => {

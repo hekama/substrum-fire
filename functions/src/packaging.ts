@@ -632,7 +632,7 @@ export const getScanImage = onCall(
     memory: "512MiB",
   },
   async (request) => {
-    await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+    await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
     const { storagePath } = (request.data ?? {}) as { storagePath?: string };
     const cleanPath = String(storagePath ?? "").trim();

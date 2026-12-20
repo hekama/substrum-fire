@@ -254,7 +254,7 @@ function getBaseCalendarUrl(): string {
 
 /** Hämtar (eller skapar) personlig & gemensam .ics-prenumerationslänk för inloggad användare */
 export const getCalendarLinks = onCall(async (request) => {
-  const user = await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  const user = await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
 
   const userRef = db.collection("users").doc(user.email);
   const sharedRef = db.collection("global").doc("calendar_config");

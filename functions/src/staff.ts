@@ -7,7 +7,7 @@ import {
 
 /** Hämtar hela personalstyrkan från Firestore `staff` (för lagbyggare, kalender & schemavy) */
 export const getStaffList = onCall(async (request) => {
-  await requireRole(request, ["admin", "planner", "op1", "op2", "wh", "viewer"]);
+  await requireRole(request, ["admin", "planner", "qa", "op1", "op2", "wh", "viewer"]);
   const staff = await fetchAllStaffFromFirestore();
   return { staff };
 });

@@ -4,6 +4,7 @@ import { getFirestore } from "firebase-admin/firestore";
 export const USER_ROLES = [
   "admin",
   "planner",
+  "qa",
   "op1",
   "op2",
   "wh",
